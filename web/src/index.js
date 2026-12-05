@@ -19,6 +19,7 @@ import {SearchBox} from "./search-box.js"
 import {giphyIsEnabled, GiphySearchTab, setGiphyAPIKey} from "./giphy.js"
 import * as widgetAPI from "./widget-api.js"
 import * as frequent from "./frequently-used.js"
+import {subscribeRoomImagePacks} from "./image-packs.js?v=1"
 
 // The base URL for fetching packs. The app will first fetch ${PACK_BASE_URL}/index.json,
 // then ${PACK_BASE_URL}/${packFile} for each packFile in the packs object of the index.json file.
@@ -98,6 +99,9 @@ class App extends Component {
 		}
 		this.stickersByID = new Map(JSON.parse(localStorage.mauFrequentlyUsedStickerCache || "[]"))
 		this.state.frequentlyUsed.stickers = this._getStickersByID(this.state.frequentlyUsed.stickerIDs)
+		this.basePacks = []
+		this.roomImagePacks = []
+		this.unsubscribeRoomImagePacks = null
 		this.imageObserver = null
 		this.packListRef = null
 		this.navRef = null
@@ -170,8 +174,9 @@ class App extends Component {
 	reloadPacks() {
 		this.imageObserver.disconnect()
 		this.sectionObserver.disconnect()
+		this.basePacks = []
 		this.setState({
-			packs: defaultState.packs,
+			packs: [...this.roomImagePacks],
 			filtering: defaultState.filtering,
 		})
 		this._loadPacks(true)
@@ -204,8 +209,9 @@ class App extends Component {
 				for (const sticker of packData.stickers) {
 					this.stickersByID.set(sticker.id, sticker)
 				}
+				this.basePacks.push(packData)
 				this.setState({
-					packs: [...this.state.packs, packData],
+					packs: [...this.basePacks, ...this.roomImagePacks],
 					loading: false,
 				})
 			}
@@ -214,6 +220,10 @@ class App extends Component {
 	}
 
 	componentDidMount() {
+		this.unsubscribeRoomImagePacks = subscribeRoomImagePacks(packs => {
+			this.roomImagePacks = packs
+			this.setState({packs: [...this.basePacks, ...packs]})
+		})
 		document.documentElement.style.setProperty("--stickers-per-row", this.state.stickersPerRow.toString())
 		this._loadPacks()
 		this.imageObserver = new IntersectionObserver(this.observeImageIntersections, {
@@ -280,13 +290,19 @@ class App extends Component {
 	}
 
 	componentWillUnmount() {
+		this.unsubscribeRoomImagePacks?.()
 		this.imageObserver.disconnect()
 		this.sectionObserver.disconnect()
 	}
 
 	sendSticker(evt) {
 		const id = evt.currentTarget.getAttribute("data-sticker-id")
-		const sticker = this.stickersByID.get(id)
+		const sticker = this.stickersByID.get(id) || this.state.packs.flatMap(pack => pack.stickers).find(item => item.id === id)
+		if (!sticker) {
+			console.error("Unable to find selected sticker", id)
+			return
+		}
+		this.stickersByID.set(id, sticker)
 		frequent.add(id)
 		this.updateFrequentlyUsed()
 		widgetAPI.sendSticker(sticker)
