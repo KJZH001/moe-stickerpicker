@@ -5,6 +5,8 @@ Maunium Sticker Picker - Proxy Wrapper
 
 Reuse the original sticker-import implementation.
 Inject environment proxy settings into Telethon and aiohttp.
+
+pip install "python-socks[asyncio]"
 """
 
 import os
