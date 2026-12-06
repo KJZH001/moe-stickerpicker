@@ -21,6 +21,8 @@ const REQUESTED_CAPABILITIES = [
 	"org.matrix.msc2762.receive.state_event:im.ponies.room_emotes",
 ]
 
+const ROOM_STATE_CAPABILITIES = REQUESTED_CAPABILITIES.filter(capability => capability !== "m.sticker")
+
 const SUPPORTED_VERSIONS = [
 	"0.0.1",
 	"0.0.2",
@@ -30,6 +32,7 @@ const SUPPORTED_VERSIONS = [
 
 let widgetId = null
 let approvedCapabilities = new Set()
+let roomStateCapabilityRequestSent = false
 
 function replyToWidgetRequest(event, request, response) {
 	const targetOrigin = event.origin && event.origin !== "null" ? event.origin : "*"
@@ -50,6 +53,32 @@ function replyToWidgetRequest(event, request, response) {
 		action: request.action,
 		response,
 	})
+}
+
+function requestRoomStateCapabilities(origin) {
+	if (!widgetId || roomStateCapabilityRequestSent) {
+		return
+	}
+
+	roomStateCapabilityRequestSent = true
+	const targetOrigin = origin && origin !== "null" ? origin : "*"
+	const request = {
+		api: "fromWidget",
+		widgetId,
+		requestId: "room-image-pack-capabilities-" + Date.now(),
+		action: "org.matrix.msc2974.request_capabilities",
+		data: {
+			capabilities: ROOM_STATE_CAPABILITIES,
+		},
+	}
+
+	log("Requesting MSC2974 room-state capabilities", {
+		requestId: request.requestId,
+		capabilities: ROOM_STATE_CAPABILITIES,
+		targetOrigin,
+	})
+
+	window.parent.postMessage(request, targetOrigin)
 }
 
 function summarizeEvents(events) {
@@ -187,6 +216,12 @@ window.addEventListener("message", event => {
 	}
 
 	replyToWidgetRequest(event, request, response)
+
+	// MSC2974 capabilities are requested separately from the legacy m.sticker
+	// capability. Do this automatically after the initial Widget API handshake.
+	if (request.action === "capabilities") {
+		requestRoomStateCapabilities(event.origin)
+	}
 })
 
 export function sendSticker(content) {
