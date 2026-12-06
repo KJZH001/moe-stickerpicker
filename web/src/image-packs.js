@@ -219,7 +219,7 @@ function getCurrentRoomImagePacks() {
 	const roomId = getWidgetRoomId() || currentRoomId
 	if (!roomId) {
 		if (!warnedMissingRoomId) {
-			warn("No room ID is available yet; waiting for a room state event containing room_id")
+			log("No room ID is present in the widget URL; waiting for Element to deliver room state events with room_id")
 			warnedMissingRoomId = true
 		}
 		return []
