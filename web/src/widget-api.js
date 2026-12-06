@@ -184,6 +184,8 @@ export async function reloadRoomImagePacks() {
 		throw new Error("Room image pack state capabilities are not approved: " + missingCapabilities.join(", "))
 	}
 
+	// Deliberately omit room_ids: Element resolves the request against the
+	// currently viewed room. Supplying room_ids would require timeline access.
 	const eventBatches = await Promise.all(ROOM_IMAGE_PACK_EVENT_TYPES.map(async type => {
 		const response = await requestWidgetAction("org.matrix.msc2876.read_events", {
 			type,
