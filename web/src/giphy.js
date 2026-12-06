@@ -1,5 +1,5 @@
 import {Component, html} from "../lib/htm/preact.js";
-import * as widgetAPI from "./widget-api.js";
+import * as widgetAPI from "./widget-api.js?v=5";
 import {SearchBox} from "./search-box.js";
 
 const GIPHY_SEARCH_DEBOUNCE = 1000
