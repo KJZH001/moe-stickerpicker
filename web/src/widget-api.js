@@ -9,9 +9,18 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import {updateRoomImagePackEvents} from "./image-packs.js?v=1"
+import {updateRoomImagePackEvents} from "./image-packs.js?v=2"
 
-let widgetId = null
+const LOG_PREFIX = "[RoomImagePack]"
+const log = (...args) => console.info(LOG_PREFIX, ...args)
+const warn = (...args) => console.warn(LOG_PREFIX, ...args)
+
+const REQUESTED_CAPABILITIES = [
+	"m.sticker",
+	"org.matrix.msc2762.receive.state_event:m.room.image_pack",
+	"org.matrix.msc2762.receive.state_event:im.ponies.room_emotes",
+]
+
 const SUPPORTED_VERSIONS = [
 	"0.0.1",
 	"0.0.2",
@@ -19,54 +28,162 @@ const SUPPORTED_VERSIONS = [
 	"org.matrix.msc2762_update_state",
 ]
 
-window.onmessage = event => {
-	if (!window.parent || !event.data) return
-	const request = event.data
-	if (!request.requestId || !request.widgetId || !request.action || request.api !== "toWidget") return
-	if (widgetId && widgetId !== request.widgetId) return
-	widgetId ||= request.widgetId
+let widgetId = null
+let approvedCapabilities = new Set()
 
-	let response
-	if (request.action === "visibility") {
-		response = {}
-	} else if (request.action === "capabilities") {
-		response = {capabilities: ["m.sticker"]}
-	} else if (request.action === "supported_api_versions") {
-		response = {supported_versions: SUPPORTED_VERSIONS}
-	} else if (request.action === "update_state") {
-		updateRoomImagePackEvents(request.data?.state || [])
-		response = {}
-	} else if (request.action === "send_event") {
-		const data = request.data || {}
-		updateRoomImagePackEvents([data.event || data])
-		response = {}
-	} else {
-		response = {error: {message: "Action not supported"}}
-	}
-	window.parent.postMessage({...request, response}, event.origin)
+function replyToWidgetRequest(event, request, response) {
+	const targetOrigin = event.origin && event.origin !== "null" ? event.origin : "*"
+	window.parent.postMessage({...request, response}, targetOrigin)
 }
 
+function summarizeEvents(events) {
+	if (!Array.isArray(events)) {
+		return {validArray: false, receivedType: typeof events}
+	}
+	return {
+		validArray: true,
+		count: events.length,
+		types: [...new Set(events.map(event => event?.type).filter(Boolean))],
+		roomIds: [...new Set(events.map(event => event?.room_id).filter(Boolean))],
+	}
+}
+
+log("Widget API module loaded", {url: window.location.href})
+
+window.addEventListener("message", event => {
+	if (event.source !== window.parent || !event.data) {
+		return
+	}
+
+	const request = event.data
+	if (!request.requestId || !request.widgetId || !request.action || request.api !== "toWidget") {
+		return
+	}
+
+	if (widgetId && widgetId !== request.widgetId) {
+		warn("Ignoring message for a different widget", {
+			expectedWidgetId: widgetId,
+			receivedWidgetId: request.widgetId,
+			action: request.action,
+		})
+		return
+	}
+
+	if (!widgetId) {
+		widgetId = request.widgetId
+		log("Connected to parent widget", {
+			widgetId,
+			parentOrigin: event.origin,
+		})
+	}
+
+	let response
+	switch (request.action) {
+		case "visibility":
+			response = {}
+			break
+
+		case "capabilities":
+			log("Element requested widget capabilities", REQUESTED_CAPABILITIES)
+			response = {capabilities: REQUESTED_CAPABILITIES}
+			break
+
+		case "notify_capabilities": {
+			const data = request.data || {}
+			const requested = Array.isArray(data.requested) ? data.requested : []
+			const approved = Array.isArray(data.approved) ? data.approved : []
+			approvedCapabilities = new Set(approved)
+			const missing = REQUESTED_CAPABILITIES.filter(capability => !approvedCapabilities.has(capability))
+			log("Element reported approved capabilities", {
+				requested,
+				approved,
+				missing,
+			})
+			if (missing.length > 0) {
+				warn("Some requested capabilities were not approved", missing)
+			}
+			response = {}
+			break
+		}
+
+		case "supported_api_versions":
+			log("Element requested supported API versions")
+			response = {supported_versions: SUPPORTED_VERSIONS}
+			break
+
+		case "update_state": {
+			const events = request.data?.state
+			log("Received update_state", summarizeEvents(events))
+			if (!Array.isArray(events) || events.length === 0) {
+				warn("update_state contained no state events")
+			}
+			updateRoomImagePackEvents(events || [])
+			response = {}
+			break
+		}
+
+		case "send_event": {
+			const stateEvent = request.data?.event || request.data
+			log("Received send_event", {
+				type: stateEvent?.type,
+				roomId: stateEvent?.room_id,
+				stateKey: stateEvent?.state_key,
+			})
+			updateRoomImagePackEvents([stateEvent])
+			response = {}
+			break
+		}
+
+		case "theme_change": {
+			const theme = request.data?.name || request.data?.theme
+			log("Element changed widget theme", theme)
+			window.dispatchEvent(new CustomEvent("maunium-widget-theme-change", {detail: theme}))
+			response = {}
+			break
+		}
+
+		case "language_change":
+			log("Element changed widget language", request.data)
+			response = {}
+			break
+
+		default:
+			warn("Unsupported Widget API action", request.action, request.data)
+			response = {error: {message: "Action not supported"}}
+			break
+	}
+
+	replyToWidgetRequest(event, request, response)
+})
+
 export function sendSticker(content) {
+	if (!widgetId) {
+		warn("Cannot send sticker before the widget handshake has completed")
+		return
+	}
+
 	const data = {
 		content: {...content},
-		// `name` is for Element Web (and also the spec)
+		// \`name\` is for Element Web (and also the spec)
 		// Element Android uses content -> body as the name
 		name: content.body,
 	}
+	// Custom field that stores the ID even for non-telegram stickers
 	delete data.content.id
 
 	const widgetData = {
 		...data,
 		description: content.body,
-		file: content.filename ?? `${content.id}.png`,
+		file: content.filename || (content.id + ".png"),
 	}
 	delete widgetData.content.filename
 	delete widgetData.content["net.maunium.telegram.sticker"]
 
+	log("Sending sticker to Element", {body: content.body, mxc: content.url})
 	window.parent.postMessage({
 		api: "fromWidget",
 		action: "m.sticker",
-		requestId: `sticker-${Date.now()}`,
+		requestId: "sticker-" + Date.now(),
 		widgetId,
 		data,
 		widgetData,
