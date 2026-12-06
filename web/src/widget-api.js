@@ -9,7 +9,11 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import {updateRoomImagePackEvents} from "./image-packs.js?v=4"
+import {
+	getWidgetRoomId,
+	replaceRoomImagePackEvents,
+	updateRoomImagePackEvents,
+} from "./image-packs.js?v=5"
 
 const LOG_PREFIX = "[RoomImagePack]"
 const log = (...args) => console.info(LOG_PREFIX, ...args)
@@ -39,12 +43,19 @@ const SUPPORTED_VERSIONS = [
 	"0.0.1",
 	"0.0.2",
 	"org.matrix.msc2762",
-	"org.matrix.msc2762_update_state",
+	"org.matrix.msc2876",
+]
+
+const ROOM_IMAGE_PACK_EVENT_TYPES = [
+	"m.room.image_pack",
+	"im.ponies.room_emotes",
 ]
 
 let widgetId = null
 let approvedCapabilities = new Set()
 let roomStateCapabilityRequestSent = false
+let nextWidgetRequestSequence = 0
+const pendingWidgetRequests = new Map()
 
 function replyToWidgetRequest(event, request, response) {
 	const targetOrigin = event.origin && event.origin !== "null" ? event.origin : "*"
@@ -110,10 +121,95 @@ function summarizeEvents(events) {
 	}
 }
 
+export function hasRoomImagePackCapabilities() {
+	return supportsRoomImagePacks &&
+		ROOM_STATE_CAPABILITIES.every(capability => approvedCapabilities.has(capability))
+}
+
+function requestWidgetAction(action, data) {
+	if (!widgetId) {
+		return Promise.reject(new Error("Cannot request room state before the Widget API handshake has completed"))
+	}
+
+	const requestId = "room-image-pack-read-" + Date.now() + "-" + nextWidgetRequestSequence++
+	const request = {
+		api: "fromWidget",
+		widgetId,
+		requestId,
+		action,
+		data,
+	}
+
+	return new Promise((resolve, reject) => {
+		const timeoutId = setTimeout(() => {
+			pendingWidgetRequests.delete(requestId)
+			reject(new Error("Element did not respond to " + action + " within 15 seconds"))
+		}, 15000)
+
+		pendingWidgetRequests.set(requestId, {
+			action,
+			timeoutId,
+			resolve,
+			reject,
+		})
+
+		log("Requesting current room state from Element", {
+			action,
+			requestId,
+			data,
+			roomId: getWidgetRoomId(),
+		})
+		window.parent.postMessage(request, "*")
+	})
+}
+
+/**
+ * Read the current room state from Element rather than relying on events
+ * which happened to be pushed to the widget since it was opened.
+ */
+export async function reloadRoomImagePacks() {
+	if (!supportsRoomImagePacks) {
+		return []
+	}
+
+	const missingCapabilities = ROOM_STATE_CAPABILITIES.filter(
+		capability => !approvedCapabilities.has(capability)
+	)
+	if (missingCapabilities.length > 0) {
+		throw new Error("Room image pack state capabilities are not approved: " + missingCapabilities.join(", "))
+	}
+
+	const eventBatches = await Promise.all(ROOM_IMAGE_PACK_EVENT_TYPES.map(async type => {
+		const response = await requestWidgetAction("org.matrix.msc2876.read_events", {
+			type,
+			state_key: true,
+		})
+		const events = Array.isArray(response.events) ? response.events : []
+		log("Element returned current room state events", {
+			type,
+			eventCount: events.length,
+			roomIds: [...new Set(events.map(event => event?.room_id).filter(Boolean))],
+		})
+		return events
+	}))
+
+	const events = eventBatches.flat()
+	const packs = replaceRoomImagePackEvents(events)
+	log("Fresh room image pack snapshot loaded", {
+		roomId: getWidgetRoomId() || events.find(event => event?.room_id)?.room_id || null,
+		eventCount: events.length,
+		packCount: packs.length,
+		stickerCount: packs.reduce((total, pack) => total + pack.stickers.length, 0),
+		titles: packs.map(pack => pack.title),
+	})
+	return packs
+}
+
 log("Widget API module loaded", {
 	path: window.location.pathname,
-	roomId: new URLSearchParams(window.location.search).get("roomId") || null,
+	roomId: getWidgetRoomId(),
 	mode: supportsRoomImagePacks ? "desktop-room-packs" : "mobile-legacy",
+	supportedVersions: SUPPORTED_VERSIONS,
 })
 
 window.addEventListener("message", event => {
@@ -125,6 +221,31 @@ window.addEventListener("message", event => {
 	}
 
 	const request = event.data
+
+	// Responses to widget-to-client requests use the same "fromWidget"
+	// direction as the original request. Resolve them before processing
+	// ordinary client-to-widget actions.
+	if (request.api === "fromWidget" && request.response && request.requestId) {
+		const pending = pendingWidgetRequests.get(request.requestId)
+		if (!pending || request.widgetId !== widgetId || request.action !== pending.action) {
+			return
+		}
+		pendingWidgetRequests.delete(request.requestId)
+		clearTimeout(pending.timeoutId)
+		if (request.response.error) {
+			const message = request.response.error.message || "Element rejected " + request.action
+			warn("Element rejected room state request", {
+				action: request.action,
+				requestId: request.requestId,
+				error: request.response.error,
+			})
+			pending.reject(new Error(message))
+		} else {
+			pending.resolve(request.response)
+		}
+		return
+	}
+
 	if (!request.requestId || !request.widgetId || !request.action || request.api !== "toWidget") {
 		return
 	}
@@ -244,6 +365,11 @@ window.addEventListener("message", event => {
 	}
 
 	replyToWidgetRequest(event, request, response)
+
+	if (request.action === "notify_capabilities" && hasRoomImagePackCapabilities()) {
+		log("Room image pack state capabilities are ready")
+		window.dispatchEvent(new CustomEvent("maunium-room-image-pack-capabilities-ready"))
+	}
 
 	// MSC2974 capabilities are requested separately from the legacy m.sticker
 	// capability. Do this automatically after the initial Widget API handshake.
