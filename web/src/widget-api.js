@@ -39,6 +39,10 @@ const ROOM_STATE_CAPABILITIES = supportsRoomImagePacks
 	? REQUESTED_CAPABILITIES.filter(capability => capability !== "m.sticker")
 	: []
 
+// Deliberately do not advertise MSC2762_UPDATE_STATE. Element's MSC2876
+// read_events handler then reads the current room state (readRoomState)
+// instead of filtering the currently loaded timeline. We still handle
+// send_event for incremental state changes after the initial snapshot.
 const SUPPORTED_VERSIONS = [
 	"0.0.1",
 	"0.0.2",
@@ -55,6 +59,7 @@ let widgetId = null
 let approvedCapabilities = new Set()
 let roomStateCapabilityRequestSent = false
 let nextWidgetRequestSequence = 0
+let roomStateCapabilitiesReadyNotified = false
 const pendingWidgetRequests = new Map()
 
 function replyToWidgetRequest(event, request, response) {
@@ -366,7 +371,12 @@ window.addEventListener("message", event => {
 
 	replyToWidgetRequest(event, request, response)
 
-	if (request.action === "notify_capabilities" && hasRoomImagePackCapabilities()) {
+	if (
+		request.action === "notify_capabilities" &&
+		hasRoomImagePackCapabilities() &&
+		!roomStateCapabilitiesReadyNotified
+	) {
+		roomStateCapabilitiesReadyNotified = true
 		log("Room image pack state capabilities are ready")
 		window.dispatchEvent(new CustomEvent("maunium-room-image-pack-capabilities-ready"))
 	}
