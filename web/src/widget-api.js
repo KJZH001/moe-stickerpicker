@@ -33,7 +33,19 @@ let approvedCapabilities = new Set()
 
 function replyToWidgetRequest(event, request, response) {
 	const targetOrigin = event.origin && event.origin !== "null" ? event.origin : "*"
-	window.parent.postMessage({...request, response}, targetOrigin)
+	const message = {...request, response}
+	log("Replying to Element Widget API request", {
+		action: request.action,
+		requestId: request.requestId,
+		targetOrigin,
+		responseError: !!response?.error,
+	})
+	const target = event.source
+	if (target && typeof target.postMessage === "function") {
+		target.postMessage(message, targetOrigin)
+	} else {
+		window.parent.postMessage(message, targetOrigin)
+	}
 }
 
 function summarizeEvents(events) {
@@ -59,6 +71,11 @@ window.addEventListener("message", event => {
 	if (!request.requestId || !request.widgetId || !request.action || request.api !== "toWidget") {
 		return
 	}
+	log("Received Element Widget API request", {
+		action: request.action,
+		requestId: request.requestId,
+		origin: event.origin,
+	})
 
 	if (widgetId && widgetId !== request.widgetId) {
 		warn("Ignoring message for a different widget", {
@@ -98,6 +115,10 @@ window.addEventListener("message", event => {
 				requested,
 				approved,
 				missing,
+			})
+			log("Acknowledging notify_capabilities", {
+				requestId: request.requestId,
+				approvedCount: approved.length,
 			})
 			if (missing.length > 0) {
 				warn("Some requested capabilities were not approved", missing)
@@ -148,7 +169,10 @@ window.addEventListener("message", event => {
 			break
 
 		default:
-			warn("Unsupported Widget API action", request.action)
+			warn("Unsupported Widget API action", {
+				action: request.action,
+				requestId: request.requestId,
+			})
 			response = {error: {message: "Action not supported"}}
 			break
 	}
