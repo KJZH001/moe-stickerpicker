@@ -46,6 +46,10 @@ function replyToWidgetRequest(event, request, response) {
 	} else {
 		window.parent.postMessage(message, targetOrigin)
 	}
+	log("Widget API response payload", {
+		action: request.action,
+		response,
+	})
 }
 
 function summarizeEvents(events) {
@@ -128,7 +132,12 @@ window.addEventListener("message", event => {
 		}
 
 		case "supported_api_versions":
-			log("Element requested supported API versions")
+			log("Element requested supported API versions", {
+				supported_versions: SUPPORTED_VERSIONS,
+				supportsUpdateState: SUPPORTED_VERSIONS.includes(
+					"org.matrix.msc2762_update_state"
+				),
+			})
 			response = {supported_versions: SUPPORTED_VERSIONS}
 			break
 
