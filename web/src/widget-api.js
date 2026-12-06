@@ -48,7 +48,7 @@ function summarizeEvents(events) {
 	}
 }
 
-log("Widget API module loaded", {url: window.location.href})
+log("Widget API module loaded", {path: window.location.pathname, roomId: new URLSearchParams(window.location.search).get("roomId") || null})
 
 window.addEventListener("message", event => {
 	if (event.source !== window.parent || !event.data) {
@@ -143,12 +143,12 @@ window.addEventListener("message", event => {
 		}
 
 		case "language_change":
-			log("Element changed widget language", request.data)
+			log("Element changed widget language", request.data?.language || request.data?.name || "unknown")
 			response = {}
 			break
 
 		default:
-			warn("Unsupported Widget API action", request.action, request.data)
+			warn("Unsupported Widget API action", request.action)
 			response = {error: {message: "Action not supported"}}
 			break
 	}
