@@ -17,9 +17,9 @@ import {html, render, Component} from "../lib/htm/preact.js"
 import {Spinner} from "./spinner.js"
 import {SearchBox} from "./search-box.js"
 import {giphyIsEnabled, GiphySearchTab, setGiphyAPIKey} from "./giphy.js"
-import * as widgetAPI from "./widget-api.js"
+import * as widgetAPI from "./widget-api.js?v=2"
 import * as frequent from "./frequently-used.js"
-import {subscribeRoomImagePacks} from "./image-packs.js?v=1"
+import {subscribeRoomImagePacks} from "./image-packs.js?v=2"
 
 // The base URL for fetching packs. The app will first fetch ${PACK_BASE_URL}/index.json,
 // then ${PACK_BASE_URL}/${packFile} for each packFile in the packs object of the index.json file.
@@ -63,6 +63,18 @@ const isMobileSafari = navigator.userAgent.match(/(iPod|iPhone|iPad)/) && naviga
 
 
 const supportedThemes = ["light", "dark", "black"]
+
+const logRoomPackImageError = (event, pack, sticker) => {
+	if (pack?.source !== "matrix-room") return
+	console.warn("[RoomImagePack] Failed to load room sticker image", {
+		packTitle: pack.title,
+		roomId: pack.roomId,
+		stateKey: pack.stateKey,
+		stickerId: sticker?.id,
+		mxc: sticker?.url,
+		requestUrl: event.currentTarget?.src || event.currentTarget?.getAttribute("data-src"),
+	})
+}
 
 const defaultState = {
 	packs: [],
@@ -109,6 +121,20 @@ class App extends Component {
 		this.sendSticker = this.sendSticker.bind(this)
 		this.navScroll = this.navScroll.bind(this)
 		this.reloadPacks = this.reloadPacks.bind(this)
+		this.onWidgetThemeChange = event => {
+			const theme = event.detail
+			if (!supportedThemes.includes(theme)) {
+				console.warn("[RoomImagePack] Ignoring unsupported Element theme", theme)
+				return
+			}
+			if (localStorage.mauStickerThemeOverride) {
+				console.info("[RoomImagePack] Keeping local theme override instead of Element theme", theme)
+				return
+			}
+			this.defaultTheme = theme
+			this.setState({theme})
+			console.info("[RoomImagePack] Applied Element theme", theme)
+		}
 		this.observeSectionIntersections = this.observeSectionIntersections.bind(this)
 		this.observeImageIntersections = this.observeImageIntersections.bind(this)
 	}
@@ -215,13 +241,29 @@ class App extends Component {
 					loading: false,
 				})
 			}
+			this.setState({
+				packs: [...this.basePacks, ...this.roomImagePacks],
+				loading: false,
+			})
 			this.updateFrequentlyUsed()
 		}, error => this.setState({loading: false, error}))
 	}
 
 	componentDidMount() {
+		window.addEventListener("maunium-widget-theme-change", this.onWidgetThemeChange)
+		console.info("[RoomImagePack] Sticker picker UI mounted")
 		this.unsubscribeRoomImagePacks = subscribeRoomImagePacks(packs => {
 			this.roomImagePacks = packs
+			for (const pack of packs) {
+				for (const sticker of pack.stickers) {
+					this.stickersByID.set(sticker.id, sticker)
+				}
+			}
+			console.info("[RoomImagePack] UI received room image packs", {
+				packCount: packs.length,
+				stickerCount: packs.reduce((total, pack) => total + pack.stickers.length, 0),
+				titles: packs.map(pack => pack.title),
+			})
 			this.setState({packs: [...this.basePacks, ...packs]})
 		})
 		document.documentElement.style.setProperty("--stickers-per-row", this.state.stickersPerRow.toString())
@@ -290,6 +332,7 @@ class App extends Component {
 	}
 
 	componentWillUnmount() {
+		window.removeEventListener("maunium-widget-theme-change", this.onWidgetThemeChange)
 		this.unsubscribeRoomImagePacks?.()
 		this.imageObserver.disconnect()
 		this.sectionObserver.disconnect()
@@ -305,6 +348,9 @@ class App extends Component {
 		this.stickersByID.set(id, sticker)
 		frequent.add(id)
 		this.updateFrequentlyUsed()
+		if (sticker.id.startsWith("matrix-room-sticker-")) {
+			console.info("[RoomImagePack] Sending room sticker", {id: sticker.id, body: sticker.body, mxc: sticker.url})
+		}
 		widgetAPI.sendSticker(sticker)
 	}
 
@@ -416,7 +462,8 @@ const NavBarItem = ({pack, iconOverride = null, onClickOverride = null, extraCla
 				<span class="icon icon-${iconOverride}"/>
 			` : html`
 				<img src=${makeThumbnailURL(pack.stickers[0].url)}
-					alt=${pack.stickers[0].body} class="visible" />
+					alt=${pack.stickers[0].body} class="visible"
+					onError=${evt => logRoomPackImageError(evt, pack, pack.stickers[0])} />
 			`}
 		</div>
 	</a>
@@ -427,15 +474,16 @@ const Pack = ({pack, send}) => html`
 		<h1>${pack.title}</h1>
 		<div class="sticker-list">
 			${pack.stickers.map(sticker => html`
-				<${Sticker} key=${sticker.id} content=${sticker} send=${send}/>
+				<${Sticker} key=${sticker.id} content=${sticker} send=${send} pack=${pack}/>
 			`)}
 		</div>
 	</section>
 `
 
-const Sticker = ({content, send}) => html`
+const Sticker = ({content, send, pack}) => html`
 	<div class="sticker" onClick=${send} data-sticker-id=${content.id}>
-		<img data-src=${makeThumbnailURL(content.url)} alt=${content.body} title=${content.body}/>
+		<img data-src=${makeThumbnailURL(content.url)} alt=${content.body} title=${content.body}
+					onError=${evt => logRoomPackImageError(evt, pack, content)}/>
 	</div>
 `
 
