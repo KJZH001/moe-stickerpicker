@@ -17,9 +17,9 @@ import {html, render, Component} from "../lib/htm/preact.js"
 import {Spinner} from "./spinner.js"
 import {SearchBox} from "./search-box.js"
 import {giphyIsEnabled, GiphySearchTab, setGiphyAPIKey} from "./giphy.js?v=2"
-import * as widgetAPI from "./widget-api.js?v=5"
+import * as widgetAPI from "./widget-api.js?v=6"
 import * as frequent from "./frequently-used.js"
-import {subscribeRoomImagePacks} from "./image-packs.js?v=3"
+import {getRoomImagePacks, subscribeRoomImagePacks} from "./image-packs.js?v=4"
 
 // The base URL for fetching packs. The app will first fetch ${PACK_BASE_URL}/index.json,
 // then ${PACK_BASE_URL}/${packFile} for each packFile in the packs object of the index.json file.
@@ -213,11 +213,31 @@ class App extends Component {
 	}
 
 	reloadPacks() {
-		this.imageObserver.disconnect()
-		this.sectionObserver.disconnect()
+		this.imageObserver?.disconnect()
+		this.sectionObserver?.disconnect()
 		this.basePacks = []
+
+		if (widgetAPI.supportsRoomImagePacks) {
+			// Re-parse the latest room state already delivered by Element.
+			// MSC2762 is a host-to-widget push API, so this does not issue a
+			// second permission prompt or pretend to fetch a new server snapshot.
+			this.roomImagePacks = getRoomImagePacks()
+			for (const pack of this.roomImagePacks) {
+				for (const sticker of pack.stickers) {
+					this.stickersByID.set(sticker.id, sticker)
+				}
+			}
+			console.info("[RoomImagePack] Reloaded room image packs from cached state", {
+				packCount: this.roomImagePacks.length,
+				stickerCount: this.roomImagePacks.reduce((total, pack) => total + pack.stickers.length, 0),
+				titles: this.roomImagePacks.map(pack => pack.title),
+			})
+		}
+
 		this.setState({
 			packs: [...this.roomImagePacks],
+			loading: true,
+			error: null,
 			filtering: defaultState.filtering,
 		})
 		this._loadPacks(true)
@@ -266,21 +286,28 @@ class App extends Component {
 
 	componentDidMount() {
 		window.addEventListener("maunium-widget-theme-change", this.onWidgetThemeChange)
-		console.info("[RoomImagePack] Sticker picker UI mounted")
-		this.unsubscribeRoomImagePacks = subscribeRoomImagePacks(packs => {
-			this.roomImagePacks = packs
-			for (const pack of packs) {
-				for (const sticker of pack.stickers) {
-					this.stickersByID.set(sticker.id, sticker)
-				}
-			}
-			console.info("[RoomImagePack] UI received room image packs", {
-				packCount: packs.length,
-				stickerCount: packs.reduce((total, pack) => total + pack.stickers.length, 0),
-				titles: packs.map(pack => pack.title),
-			})
-			this.setState({packs: [...this.basePacks, ...packs]})
+		console.info("[RoomImagePack] Sticker picker UI mounted", {
+			mode: widgetAPI.supportsRoomImagePacks ? "desktop-room-packs" : "mobile-legacy",
 		})
+		if (widgetAPI.supportsRoomImagePacks) {
+			this.unsubscribeRoomImagePacks = subscribeRoomImagePacks(packs => {
+				this.roomImagePacks = packs
+				for (const pack of packs) {
+					for (const sticker of pack.stickers) {
+						this.stickersByID.set(sticker.id, sticker)
+					}
+				}
+				console.info("[RoomImagePack] UI received room image packs", {
+					packCount: packs.length,
+					stickerCount: packs.reduce((total, pack) => total + pack.stickers.length, 0),
+					titles: packs.map(pack => pack.title),
+				})
+				this.setState({packs: [...this.basePacks, ...packs]})
+			})
+		} else {
+			this.roomImagePacks = []
+			console.info("[RoomImagePack] Room image packs disabled on mobile; using the original hosted-pack picker")
+		}
 		document.documentElement.style.setProperty("--stickers-per-row", this.state.stickersPerRow.toString())
 		this._loadPacks()
 		this.imageObserver = new IntersectionObserver(this.observeImageIntersections, {
