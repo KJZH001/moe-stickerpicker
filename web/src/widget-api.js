@@ -9,7 +9,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import {updateRoomImagePackEvents} from "./image-packs.js?v=2"
+import {updateRoomImagePackEvents} from "./image-packs.js?v=3"
 
 const LOG_PREFIX = "[RoomImagePack]"
 const log = (...args) => console.info(LOG_PREFIX, ...args)
