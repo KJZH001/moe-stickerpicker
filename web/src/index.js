@@ -16,10 +16,10 @@
 import {html, render, Component} from "../lib/htm/preact.js"
 import {Spinner} from "./spinner.js"
 import {SearchBox} from "./search-box.js"
-import {giphyIsEnabled, GiphySearchTab, setGiphyAPIKey} from "./giphy.js?v=2"
-import * as widgetAPI from "./widget-api.js?v=6"
+import {giphyIsEnabled, GiphySearchTab, setGiphyAPIKey} from "./giphy.js?v=3"
+import * as widgetAPI from "./widget-api.js?v=7"
 import * as frequent from "./frequently-used.js"
-import {getRoomImagePacks, subscribeRoomImagePacks} from "./image-packs.js?v=4"
+import {subscribeRoomImagePacks} from "./image-packs.js?v=5"
 
 // The base URL for fetching packs. The app will first fetch ${PACK_BASE_URL}/index.json,
 // then ${PACK_BASE_URL}/${packFile} for each packFile in the packs object of the index.json file.
@@ -136,6 +136,9 @@ class App extends Component {
 		this.sendSticker = this.sendSticker.bind(this)
 		this.navScroll = this.navScroll.bind(this)
 		this.reloadPacks = this.reloadPacks.bind(this)
+		this.onRoomImagePackCapabilitiesReady = () => {
+			void this.refreshRoomImagePacks("capabilities-ready")
+		}
 		this.onWidgetThemeChange = event => {
 			const theme = event.detail
 			if (!supportedThemes.includes(theme)) {
@@ -212,34 +215,51 @@ class App extends Component {
 		}
 	}
 
-	reloadPacks() {
-		this.imageObserver?.disconnect()
-		this.sectionObserver?.disconnect()
-		this.basePacks = []
-
-		if (widgetAPI.supportsRoomImagePacks) {
-			// Re-parse the latest room state already delivered by Element.
-			// MSC2762 is a host-to-widget push API, so this does not issue a
-			// second permission prompt or pretend to fetch a new server snapshot.
-			this.roomImagePacks = getRoomImagePacks()
-			for (const pack of this.roomImagePacks) {
+	async refreshRoomImagePacks(reason = "manual") {
+		if (!widgetAPI.supportsRoomImagePacks) {
+			return []
+		}
+		try {
+			const packs = await widgetAPI.reloadRoomImagePacks()
+			this.roomImagePacks = packs
+			for (const pack of packs) {
 				for (const sticker of pack.stickers) {
 					this.stickersByID.set(sticker.id, sticker)
 				}
 			}
-			console.info("[RoomImagePack] Reloaded room image packs from cached state", {
-				packCount: this.roomImagePacks.length,
-				stickerCount: this.roomImagePacks.reduce((total, pack) => total + pack.stickers.length, 0),
-				titles: this.roomImagePacks.map(pack => pack.title),
+			console.info("[RoomImagePack] Fresh room image pack state applied to picker", {
+				reason,
+				packCount: packs.length,
+				stickerCount: packs.reduce((total, pack) => total + pack.stickers.length, 0),
+				titles: packs.map(pack => pack.title),
 			})
+			this.setState({packs: [...this.basePacks, ...packs]})
+			return packs
+		} catch (error) {
+			console.error("[RoomImagePack] Failed to fetch current room image packs from Element", {
+				reason,
+				error,
+			})
+			return null
 		}
+	}
 
+	async reloadPacks() {
+		this.imageObserver?.disconnect()
+		this.sectionObserver?.disconnect()
+		this.basePacks = []
 		this.setState({
 			packs: [...this.roomImagePacks],
 			loading: true,
 			error: null,
 			filtering: defaultState.filtering,
 		})
+
+		// Fetch a new snapshot from the currently viewed room, then refresh
+		// the self-hosted packs from the CDN.
+		if (widgetAPI.supportsRoomImagePacks) {
+			await this.refreshRoomImagePacks("manual-reload")
+		}
 		this._loadPacks(true)
 	}
 
@@ -290,6 +310,10 @@ class App extends Component {
 			mode: widgetAPI.supportsRoomImagePacks ? "desktop-room-packs" : "mobile-legacy",
 		})
 		if (widgetAPI.supportsRoomImagePacks) {
+			window.addEventListener(
+				"maunium-room-image-pack-capabilities-ready",
+				this.onRoomImagePackCapabilitiesReady
+			)
 			this.unsubscribeRoomImagePacks = subscribeRoomImagePacks(packs => {
 				this.roomImagePacks = packs
 				for (const pack of packs) {
@@ -314,6 +338,12 @@ class App extends Component {
 			rootMargin: "100px",
 		})
 		this.sectionObserver = new IntersectionObserver(this.observeSectionIntersections)
+
+		// The capability notification can arrive before or after the UI mounts.
+		// Check the current approval state as well as listening for the event.
+		if (widgetAPI.hasRoomImagePackCapabilities()) {
+			void this.refreshRoomImagePacks("initial-load")
+		}
 	}
 
 	observeImageIntersections(intersections) {
@@ -375,6 +405,10 @@ class App extends Component {
 
 	componentWillUnmount() {
 		window.removeEventListener("maunium-widget-theme-change", this.onWidgetThemeChange)
+		window.removeEventListener(
+			"maunium-room-image-pack-capabilities-ready",
+			this.onRoomImagePackCapabilitiesReady
+		)
 		this.unsubscribeRoomImagePacks?.()
 		this.imageObserver.disconnect()
 		this.sectionObserver.disconnect()
