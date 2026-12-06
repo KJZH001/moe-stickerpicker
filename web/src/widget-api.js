@@ -9,19 +9,31 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import {updateRoomImagePackEvents} from "./image-packs.js?v=3"
+import {updateRoomImagePackEvents} from "./image-packs.js?v=4"
 
 const LOG_PREFIX = "[RoomImagePack]"
 const log = (...args) => console.info(LOG_PREFIX, ...args)
 const warn = (...args) => console.warn(LOG_PREFIX, ...args)
 
-const REQUESTED_CAPABILITIES = [
-	"m.sticker",
-	"org.matrix.msc2762.receive.state_event:m.room.image_pack",
-	"org.matrix.msc2762.receive.state_event:im.ponies.room_emotes",
-]
+// Element Android/iOS use different Widget API integrations from Element Web.
+// Keep mobile clients on the original Maunium sticker-picker protocol path.
+const isMobileClient = navigator.userAgentData?.mobile === true ||
+	/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+	(navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
 
-const ROOM_STATE_CAPABILITIES = REQUESTED_CAPABILITIES.filter(capability => capability !== "m.sticker")
+export const supportsRoomImagePacks = !isMobileClient
+
+const REQUESTED_CAPABILITIES = supportsRoomImagePacks
+	? [
+		"m.sticker",
+		"org.matrix.msc2762.receive.state_event:m.room.image_pack",
+		"org.matrix.msc2762.receive.state_event:im.ponies.room_emotes",
+	]
+	: ["m.sticker"]
+
+const ROOM_STATE_CAPABILITIES = supportsRoomImagePacks
+	? REQUESTED_CAPABILITIES.filter(capability => capability !== "m.sticker")
+	: []
 
 const SUPPORTED_VERSIONS = [
 	"0.0.1",
@@ -43,11 +55,16 @@ function replyToWidgetRequest(event, request, response) {
 		targetOrigin,
 		responseError: !!response?.error,
 	})
-	const target = event.source
-	if (target && typeof target.postMessage === "function") {
-		target.postMessage(message, targetOrigin)
-	} else {
+	if (isMobileClient) {
+		// Match the original Maunium implementation used by Element mobile.
 		window.parent.postMessage(message, targetOrigin)
+	} else {
+		const target = event.source
+		if (target && typeof target.postMessage === "function") {
+			target.postMessage(message, targetOrigin)
+		} else {
+			window.parent.postMessage(message, targetOrigin)
+		}
 	}
 	log("Widget API response payload", {
 		action: request.action,
@@ -56,7 +73,7 @@ function replyToWidgetRequest(event, request, response) {
 }
 
 function requestRoomStateCapabilities(origin) {
-	if (!widgetId || roomStateCapabilityRequestSent) {
+	if (!supportsRoomImagePacks || !widgetId || roomStateCapabilityRequestSent) {
 		return
 	}
 
@@ -93,10 +110,17 @@ function summarizeEvents(events) {
 	}
 }
 
-log("Widget API module loaded", {path: window.location.pathname, roomId: new URLSearchParams(window.location.search).get("roomId") || null})
+log("Widget API module loaded", {
+	path: window.location.pathname,
+	roomId: new URLSearchParams(window.location.search).get("roomId") || null,
+	mode: supportsRoomImagePacks ? "desktop-room-packs" : "mobile-legacy",
+})
 
 window.addEventListener("message", event => {
-	if (event.source !== window.parent || !event.data) {
+	// Element Web sends messages from window.parent. The classic mobile
+	// clients may expose a different MessageEvent.source, as in the original
+	// Maunium implementation, so retain the permissive legacy check there.
+	if (!window.parent || !event.data || (!isMobileClient && event.source !== window.parent)) {
 		return
 	}
 
@@ -176,7 +200,9 @@ window.addEventListener("message", event => {
 			if (!Array.isArray(events) || events.length === 0) {
 				warn("update_state contained no state events")
 			}
-			updateRoomImagePackEvents(events || [])
+			if (supportsRoomImagePacks) {
+				updateRoomImagePackEvents(events || [])
+			}
 			response = {}
 			break
 		}
@@ -188,7 +214,9 @@ window.addEventListener("message", event => {
 				roomId: stateEvent?.room_id,
 				stateKey: stateEvent?.state_key,
 			})
-			updateRoomImagePackEvents([stateEvent])
+			if (supportsRoomImagePacks) {
+				updateRoomImagePackEvents([stateEvent])
+			}
 			response = {}
 			break
 		}
@@ -225,7 +253,9 @@ window.addEventListener("message", event => {
 })
 
 export function sendSticker(content) {
-	if (!widgetId) {
+	// Desktop must complete the Widget API handshake before sending. Mobile
+	// keeps the original Maunium behavior and lets the host handle the message.
+	if (!widgetId && !isMobileClient) {
 		warn("Cannot send sticker before the widget handshake has completed")
 		return
 	}
