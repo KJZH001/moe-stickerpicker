@@ -53,8 +53,23 @@ const makeThumbnailURL = mxc => {
 const makeThumbnailURL = mxc => `${HOMESERVER_URL_PROXY}/_matrix/media/v3/thumbnail/${mxc.slice(6)}?height=128&width=128&method=scale`
 */
 
-// 适用于v4，这里我们将贴纸静态缓存到公共WEB服务器上，缓解matrix源服务器的压力
-const makeThumbnailURL = mxc => `${HOMESERVER_URL_CDN}/matrix-sticker/media/${mxc.slice(6)}`
+// Own sticker packs are served from the public CDN. Room-shared stickers
+// may belong to remote homeservers, so fetch them through our Synapse media
+// repository instead of assuming they have been copied to the CDN.
+const isMatrixRoomSticker = stickerID =>
+	typeof stickerID === "string" && stickerID.startsWith("matrix-room-sticker-")
+
+const makeThumbnailURL = (mxc, stickerID = null) => {
+	if (typeof mxc !== "string" || !mxc.startsWith("mxc://")) {
+		return ""
+	}
+	const mediaPath = mxc.slice(6)
+	if (isMatrixRoomSticker(stickerID)) {
+		const homeserver = HOMESERVER_URL.replace(/\\/+$/, "")
+		return `${homeserver}/_matrix/media/v3/thumbnail/${mediaPath}?height=128&width=128&method=scale`
+	}
+	return `${HOMESERVER_URL_CDN}/matrix-sticker/media/${mediaPath}`
+}
 
 // 需要检测 iOS WebKit 因为它有一个与滚动非固定 div 相关的 bug
 // 这个也用于修复 Element iOS 中的滚动到页面某部分的问题
@@ -65,11 +80,11 @@ const isMobileSafari = navigator.userAgent.match(/(iPod|iPhone|iPad)/) && naviga
 const supportedThemes = ["light", "dark", "black"]
 
 const logRoomPackImageError = (event, pack, sticker) => {
-	if (pack?.source !== "matrix-room") return
+	if (pack?.source !== "matrix-room" && !isMatrixRoomSticker(sticker?.id)) return
 	console.warn("[RoomImagePack] Failed to load room sticker image", {
-		packTitle: pack.title,
-		roomId: pack.roomId,
-		stateKey: pack.stateKey,
+		packTitle: pack?.title,
+		roomId: pack?.roomId,
+		stateKey: pack?.stateKey,
 		stickerId: sticker?.id,
 		mxc: sticker?.url,
 		requestUrl: event.currentTarget?.src || event.currentTarget?.getAttribute("data-src"),
@@ -461,7 +476,7 @@ const NavBarItem = ({pack, iconOverride = null, onClickOverride = null, extraCla
 			${iconOverride ? html`
 				<span class="icon icon-${iconOverride}"/>
 			` : html`
-				<img src=${makeThumbnailURL(pack.stickers[0].url)}
+				<img src=${makeThumbnailURL(pack.stickers[0].url, pack.stickers[0].id)}
 					alt=${pack.stickers[0].body} class="visible"
 					onError=${evt => logRoomPackImageError(evt, pack, pack.stickers[0])} />
 			`}
@@ -482,7 +497,7 @@ const Pack = ({pack, send}) => html`
 
 const Sticker = ({content, send, pack}) => html`
 	<div class="sticker" onClick=${send} data-sticker-id=${content.id}>
-		<img data-src=${makeThumbnailURL(content.url)} alt=${content.body} title=${content.body}
+		<img data-src=${makeThumbnailURL(content.url, content.id)} alt=${content.body} title=${content.body}
 					onError=${evt => logRoomPackImageError(evt, pack, content)}/>
 	</div>
 `
