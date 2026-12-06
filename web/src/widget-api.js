@@ -164,7 +164,7 @@ export function sendSticker(content) {
 
 	const data = {
 		content: {...content},
-		// \`name\` is for Element Web (and also the spec)
+		// name is for Element Web (and also the spec)
 		// Element Android uses content -> body as the name
 		name: content.body,
 	}
