@@ -65,7 +65,7 @@ const makeThumbnailURL = (mxc, stickerID = null) => {
 	}
 	const mediaPath = mxc.slice(6)
 	if (isMatrixRoomSticker(stickerID)) {
-		const homeserver = HOMESERVER_URL.replace(/\\/+$/, "")
+		const homeserver = HOMESERVER_URL.replace(/\/+$/, "")
 		return `${homeserver}/_matrix/media/v3/thumbnail/${mediaPath}?height=128&width=128&method=scale`
 	}
 	return `${HOMESERVER_URL_CDN}/matrix-sticker/media/${mediaPath}`
