@@ -324,6 +324,71 @@ export function updateRoomImagePackEvents(events) {
 	}
 }
 
+/**
+ * Replace the cached image-pack state for one room with a fresh snapshot
+ * returned by the Widget API read_events action.
+ */
+export function replaceRoomImagePackEvents(events, roomId = null) {
+	if (!Array.isArray(events)) {
+		warn("Cannot replace room image packs: state events is not an array")
+		return getCurrentRoomImagePacks()
+	}
+
+	const eventRoomId = events.find(event => typeof event?.room_id === "string")?.room_id
+	const targetRoomId = roomId || eventRoomId || getWidgetRoomId() || currentRoomId
+	if (!targetRoomId) {
+		warn("Cannot replace room image packs: no current room ID is available", {
+			eventCount: events.length,
+		})
+		return []
+	}
+
+	let state = roomStates.get(targetRoomId)
+	if (!state) {
+		state = new Map()
+	}
+
+	for (const [key, event] of state.entries()) {
+		if (IMAGE_PACK_EVENT_TYPES.has(event?.type)) {
+			state.delete(key)
+		}
+	}
+
+	let acceptedEventCount = 0
+	for (const event of events) {
+		if (!IMAGE_PACK_EVENT_TYPES.has(event?.type)) continue
+		if (typeof event.state_key !== "string") {
+			warn("Ignoring refreshed image pack event without a string state_key", {
+				type: event.type,
+				roomId: event.room_id,
+			})
+			continue
+		}
+		if (event.room_id && event.room_id !== targetRoomId) {
+			warn("Ignoring refreshed image pack event from a different room", {
+				expectedRoomId: targetRoomId,
+				eventRoomId: event.room_id,
+				stateKey: event.state_key,
+			})
+			continue
+		}
+
+		state.set(event.type + "|" + event.state_key, {...event, room_id: targetRoomId})
+		acceptedEventCount++
+	}
+
+	roomStates.set(targetRoomId, state)
+	currentRoomId = targetRoomId
+	log("Replaced room image pack state with fresh snapshot", {
+		roomId: targetRoomId,
+		receivedEventCount: events.length,
+		acceptedEventCount,
+		cachedEventCount: state.size,
+	})
+	notifyListeners()
+	return getCurrentRoomImagePacks()
+}
+
 export function getRoomImagePacks() {
 	return getCurrentRoomImagePacks()
 }
