@@ -17,9 +17,9 @@ import {html, render, Component} from "../lib/htm/preact.js"
 import {Spinner} from "./spinner.js"
 import {SearchBox} from "./search-box.js"
 import {giphyIsEnabled, GiphySearchTab, setGiphyAPIKey} from "./giphy.js"
-import * as widgetAPI from "./widget-api.js?v=2"
+import * as widgetAPI from "./widget-api.js?v=3"
 import * as frequent from "./frequently-used.js"
-import {subscribeRoomImagePacks} from "./image-packs.js?v=2"
+import {subscribeRoomImagePacks} from "./image-packs.js?v=3"
 
 // The base URL for fetching packs. The app will first fetch ${PACK_BASE_URL}/index.json,
 // then ${PACK_BASE_URL}/${packFile} for each packFile in the packs object of the index.json file.
